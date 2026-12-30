@@ -1,43 +1,37 @@
-import chromadb
+from langchain_chroma import Chroma
+from app.llm import embeddings
 
-chroma_client = chromadb.PersistentClient(path="chroma_db")
-
-collection = chroma_client.get_or_create_collection(
-    name="documents",
-    metadata={"hnsw:space": "cosine"},
+store = Chroma(
+    collection_name="documents",
+    embedding_function=embeddings,
+    persist_directory="chroma_db",
+    collection_metadata={"hnsw:space": "cosine"},
 )
 
 
-def add_chunks(doc_id: str, filename: str, chunks: list[dict], vectors: list[list[float]]):
-    collection.add(
-        ids=[f"{doc_id}-{c['chunk_id']}" for c in chunks],
-        documents=[c["text"] for c in chunks],
-        embeddings=vectors,
+def add_chunks(doc_id: str, filename: str, chunks: list[dict]):
+    store.add_texts(
+        texts=[c["text"] for c in chunks],
         metadatas=[
             {"doc_id": doc_id, "filename": filename, "page": c["page"]}
             for c in chunks
         ],
+        ids=[f"{doc_id}-{c['chunk_id']}" for c in chunks],
     )
 
 
-def search_chunks(doc_id: str, query_vector: list[float], top_k: int = 4) -> list[dict]:
-    result = collection.query(
-        query_embeddings=[query_vector],
-        n_results=top_k,
-        where={"doc_id": doc_id},
+def search_chunks(doc_id: str, question: str, top_k: int = 4) -> list[dict]:
+    results = store.similarity_search_with_score(
+        question, k=top_k, filter={"doc_id": doc_id}
     )
-    hits = []
-    for text, meta, dist in zip(
-        result["documents"][0], result["metadatas"][0], result["distances"][0]
-    ):
-        hits.append({"text": text, "page": meta["page"], "distance": round(dist, 3)})
-    return hits
+    return [
+        {"text": doc.page_content, "page": doc.metadata["page"], "distance": round(score, 3)}
+        for doc, score in results
+    ]
+
 
 def get_all_chunks(doc_id: str) -> list[dict]:
-    result = collection.get(
-        where={"doc_id": doc_id},
-        include=["documents", "metadatas"],
-    )
+    result = store.get(where={"doc_id": doc_id})
     chunks = []
     for id_, text, meta in zip(result["ids"], result["documents"], result["metadatas"]):
         chunks.append({
