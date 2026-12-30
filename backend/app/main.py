@@ -3,7 +3,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File  # pyright: ignore[
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from app.chunker import chunk_pages
-from app.rag import generate_answer, format_sources, is_no_answer, NO_ANSWER, MAX_DISTANCE, is_summary_question, pick_spread
+from app.rag import generate_answer, rewrite_question, format_sources, is_no_answer, NO_ANSWER, MAX_DISTANCE, is_summary_question, pick_spread
 from app.llm import ask_gemini
 from app.vector_store import add_chunks, search_chunks, get_all_chunks
 from app.pdf_utils import extract_pages
@@ -26,10 +26,15 @@ class PromptResponse(BaseModel):
     answer: str
 
 
+class Message(BaseModel):
+    role: str
+    content: str
+
+
 class QuestionRequest(BaseModel):
     doc_id: str
     question: str
-
+    history: list[Message] = []
 
 @app.get("/health")
 def health():
@@ -85,16 +90,22 @@ def search_doc(req: QuestionRequest):
 
 @app.post("/ask")
 def ask(req: QuestionRequest):
-    if is_summary_question(req.question):
+    try:
+        question = rewrite_question(req.question, [m.model_dump() for m in req.history])
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini call failed: {e}")
+
+    if is_summary_question(question):
         chunks = pick_spread(get_all_chunks(req.doc_id), limit=12)
         best_distance = None
     else:
         try:
-            chunks = search_chunks(req.doc_id, req.question, top_k=4)
+            chunks = search_chunks(req.doc_id, question, top_k=4)
         except Exception as e:
             raise HTTPException(status_code=502, detail=f"Search failed: {e}")
 
         best_distance = chunks[0]["distance"] if chunks else None
+        
 
         if chunks and best_distance > MAX_DISTANCE:
             return {"answer": NO_ANSWER, "sources": [], "best_distance": best_distance}
@@ -103,7 +114,7 @@ def ask(req: QuestionRequest):
         raise HTTPException(status_code=404, detail="Document not found. Please upload it again.")
 
     try:
-        answer = generate_answer(req.question, chunks)
+        answer = generate_answer(question, chunks)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini call failed: {e}")
 

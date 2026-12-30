@@ -3,6 +3,7 @@ from dotenv import load_dotenv
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from app.llm import llm
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
 load_dotenv()
 
@@ -67,3 +68,19 @@ def pick_spread(chunks: list[dict], limit: int = 12) -> list[dict]:
         return chunks
     step = len(chunks) / limit
     return [chunks[int(i * step)] for i in range(limit)]
+rewrite_prompt = ChatPromptTemplate.from_messages([
+    ("system", """Rewrite the user's latest question so it makes sense without the chat history.
+Keep requests such as "in simple words". Do not answer it.
+If it is already clear, return it unchanged. Return only the question."""),
+    MessagesPlaceholder("history"),
+    ("human", "{question}"),
+])
+
+rewrite_chain = rewrite_prompt | llm | StrOutputParser()
+
+
+def rewrite_question(question: str, history: list[dict]) -> str:
+    if not history:
+        return question
+    result = rewrite_chain.invoke({"history": history, "question": question})
+    return str(result)

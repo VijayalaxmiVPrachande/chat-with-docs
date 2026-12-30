@@ -1,5 +1,6 @@
 from langchain_chroma import Chroma
 from app.llm import embeddings
+import time
 
 store = Chroma(
     collection_name="documents",
@@ -21,14 +22,20 @@ def add_chunks(doc_id: str, filename: str, chunks: list[dict]):
 
 
 def search_chunks(doc_id: str, question: str, top_k: int = 4) -> list[dict]:
-    results = store.similarity_search_with_score(
-        question, k=top_k, filter={"doc_id": doc_id}
-    )
+    for attempt in range(3):
+        try:
+            results = store.similarity_search_with_score(
+                question, k=top_k, filter={"doc_id": doc_id}
+            )
+            break
+        except Exception:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)  # wait 1s, then 2s
     return [
         {"text": doc.page_content, "page": doc.metadata["page"], "distance": round(score, 3)}
         for doc, score in results
     ]
-
 
 def get_all_chunks(doc_id: str) -> list[dict]:
     result = store.get(where={"doc_id": doc_id})
