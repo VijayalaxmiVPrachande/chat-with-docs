@@ -13,11 +13,11 @@ export async function uploadPdf(file) {
     return data;
 }
 
-export async function askQuestion(docId, question) {
+export async function askQuestion(docId, question, history) {
     const res = await fetch(`${API_URL}/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ doc_id: docId, question }),
+        body: JSON.stringify({ doc_id: docId, question, history }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Something went wrong");

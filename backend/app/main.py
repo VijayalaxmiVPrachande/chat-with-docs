@@ -1,12 +1,13 @@
 import uuid
-from fastapi import FastAPI, HTTPException , UploadFile, File # pyright: ignore[reportMissingImports]
+from fastapi import FastAPI, HTTPException, UploadFile, File  # pyright: ignore[reportMissingImports]
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from app.chunker import chunk_pages
-from app.rag import build_prompt, format_sources, is_no_answer, NO_ANSWER, MAX_DISTANCE, is_summary_question, pick_spread
-from fastapi.middleware.cors import CORSMiddleware
-from app.llm import ask_gemini, embed_texts
-from app.vector_store import add_chunks, search_chunks, get_all_chunks
+from app.llm import ask_gemini
 from app.pdf_utils import extract_pages
+from app.rag import format_sources, is_no_answer, NO_ANSWER
+from app.vector_store import add_chunks, search_chunks
+from app.graph import graph
 
 app = FastAPI(title="Chat With Your Documents")
 
@@ -16,6 +17,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
 class PromptRequest(BaseModel):
     prompt: str
 
@@ -23,6 +26,16 @@ class PromptRequest(BaseModel):
 class PromptResponse(BaseModel):
     answer: str
 
+
+class Message(BaseModel):
+    role: str
+    content: str
+
+
+class QuestionRequest(BaseModel):
+    doc_id: str
+    question: str
+    history: list[Message] = []
 
 @app.get("/health")
 def health():
@@ -32,8 +45,7 @@ def health():
 @app.post("/test-llm", response_model=PromptResponse)
 def test_llm(req: PromptRequest):
     try:
-        answer = ask_gemini(req.prompt)
-        return PromptResponse(answer=answer)
+        return PromptResponse(answer=ask_gemini(req.prompt))
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini call failed: {e}")
 
@@ -51,80 +63,51 @@ async def upload_pdf(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Could not read this PDF.")
 
     if not pages:
-        raise HTTPException(
-            status_code=422,
-            detail="No text found. This may be a scanned PDF.",
-        )
+        raise HTTPException(status_code=422, detail="No text found. This may be a scanned PDF.")
 
     chunks = chunk_pages(pages)
+    doc_id = str(uuid.uuid4())
 
     try:
-        vectors = embed_texts([c["text"] for c in chunks])
+        add_chunks(doc_id, file.filename, chunks)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Embedding failed: {e}")
-
-    doc_id = str(uuid.uuid4())
-    add_chunks(doc_id, file.filename, chunks, vectors)
 
     return {
         "doc_id": doc_id,
         "filename": file.filename,
         "pages_with_text": len(pages),
         "total_chunks": len(chunks),
-        "vector_size": len(vectors[0]),
     }
-
-class SearchRequest(BaseModel):
-    doc_id: str
-    question: str
 
 
 @app.post("/search")
-def search_doc(req: SearchRequest):
+def search_doc(req: QuestionRequest):
     try:
-        query_vector = embed_texts([req.question], task_type="RETRIEVAL_QUERY")[0]
+        return {"results": search_chunks(req.doc_id, req.question)}
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Embedding failed: {e}")
-
-    return {"results": search_chunks(req.doc_id, query_vector)}
-
-class AskRequest(BaseModel):
-    doc_id: str
-    question: str
+        raise HTTPException(status_code=502, detail=f"Search failed: {e}")
 
 
 @app.post("/ask")
-def ask(req: AskRequest):
-    if is_summary_question(req.question):
-        chunks = pick_spread(get_all_chunks(req.doc_id), limit=12)
-        best_distance = None
-    else:
-        try:
-            query_vector = embed_texts([req.question], task_type="RETRIEVAL_QUERY")[0]
-        except Exception as e:
-            raise HTTPException(status_code=502, detail=f"Embedding failed: {e}")
+def ask(req: QuestionRequest):
+    try:
+        result = graph.invoke({
+            "doc_id": req.doc_id,
+            "question": req.question,
+            "history": [m.model_dump() for m in req.history],
+        })
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Request failed: {e}")
 
-        chunks = search_chunks(req.doc_id, query_vector, top_k=4)
-        best_distance = chunks[0]["distance"] if chunks else None
-
-        if chunks and best_distance > MAX_DISTANCE:
-            return {"answer": NO_ANSWER, "sources": [], "best_distance": best_distance}
-
-    if not chunks:
+    if not result["chunks"]:
         raise HTTPException(status_code=404, detail="Document not found. Please upload it again.")
 
-    prompt = build_prompt(req.question, chunks)
-
-    try:
-        answer = ask_gemini(prompt)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Gemini call failed: {e}")
-
-    if is_no_answer(answer):
-        return {"answer": NO_ANSWER, "sources": [], "best_distance": best_distance}
+    answer = result["answer"]
+    sources = [] if is_no_answer(answer) else format_sources(result["chunks"])
 
     return {
-        "answer": answer,
-        "sources": format_sources(chunks),
-        "best_distance": best_distance,
+        "answer": NO_ANSWER if is_no_answer(answer) else answer,
+        "sources": sources,
+        "best_distance": result["best_distance"],
     }
