@@ -20,7 +20,11 @@ function Chat({ doc, onReset }) {
         setLoading(true);
 
         try {
-            const data = await askQuestion(doc.doc_id, question);
+            const history = messages
+                .filter((m) => m.role !== "error")
+                .slice(-6)
+                .map((m) => ({ role: m.role, content: m.text }));
+            const data = await askQuestion(doc.doc_id, question, history);
             setMessages((prev) => [
                 ...prev,
                 { role: "assistant", text: data.answer, sources: data.sources },
